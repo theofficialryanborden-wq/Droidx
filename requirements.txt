@@ -1,0 +1,2 @@
+# DroidX uses only the Python standard library (Tkinter ships with Python).
+# No third-party packages are required.
