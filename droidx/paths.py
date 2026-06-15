@@ -22,6 +22,7 @@ APKS_DIR = APP_DIR / "apks"
 DOWNLOADS_DIR = APP_DIR / "downloads"
 INSTANCES_FILE = APP_DIR / "instances.json"
 LOG_FILE = APP_DIR / "droidx.log"
+LOGS_DIR = APP_DIR / "logs"  # per-instance emulator output
 
 EMULATOR_EXE = SDK_DIR / "emulator" / "emulator.exe"
 ADB_EXE = SDK_DIR / "platform-tools" / "adb.exe"
@@ -29,7 +30,7 @@ SYSTEM_IMAGES_DIR = SDK_DIR / "system-images"
 
 
 def ensure_dirs() -> None:
-    for d in (APP_DIR, SDK_DIR, AVD_HOME, APKS_DIR, DOWNLOADS_DIR):
+    for d in (APP_DIR, SDK_DIR, AVD_HOME, APKS_DIR, DOWNLOADS_DIR, LOGS_DIR):
         d.mkdir(parents=True, exist_ok=True)
     # The emulator refuses to start without a platforms/ dir in the SDK root.
     (SDK_DIR / "platforms").mkdir(parents=True, exist_ok=True)

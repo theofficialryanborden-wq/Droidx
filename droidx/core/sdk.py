@@ -148,9 +148,26 @@ def emulator_installed() -> bool:
     return paths.EMULATOR_EXE.exists()
 
 
-def system_image_installed(api_level: int, tag: str) -> bool:
+# Payload the emulator cannot boot without. Disk cleanup tools tend to
+# delete exactly these (large binaries) while leaving the small text files,
+# which previously made the image look installed and boot to a black screen.
+_IMAGE_PAYLOAD = ("system.img", "vendor.img", "ramdisk.img")
+
+
+def missing_image_files(api_level: int, tag: str) -> list[str]:
+    """Names of essential system-image files that are absent or empty."""
     img_dir = paths.system_image_dir(api_level, tag, ABI)
-    return (img_dir / "system.img").exists()
+    missing = [
+        name for name in _IMAGE_PAYLOAD
+        if not (img_dir / name).exists() or (img_dir / name).stat().st_size == 0
+    ]
+    if not list(img_dir.glob("kernel-ranchu*")):
+        missing.append("kernel-ranchu")
+    return missing
+
+
+def system_image_installed(api_level: int, tag: str) -> bool:
+    return not missing_image_files(api_level, tag)
 
 
 def sdk_ready() -> bool:
@@ -215,7 +232,7 @@ def installed_system_images() -> list[tuple[int, str]]:
         except ValueError:
             continue
         for tag_dir in api_dir.iterdir():
-            if (tag_dir / ABI / "system.img").exists():
+            if not missing_image_files(api, tag_dir.name):
                 found.append((api, tag_dir.name))
     return found
 

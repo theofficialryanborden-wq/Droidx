@@ -1,5 +1,6 @@
 """Small shared helpers: logging, subprocess wrappers, downloads."""
 
+import ctypes
 import logging
 import subprocess
 import sys
@@ -79,6 +80,32 @@ def popen(
         stderr=stderr,
         creationflags=_NO_WINDOW,
     )
+
+
+def host_mem_mb() -> tuple[int, int]:
+    """Return (total_mb, available_mb) of physical RAM, or (0, 0) if unknown."""
+    if sys.platform != "win32":
+        return (0, 0)
+
+    class MemoryStatusEx(ctypes.Structure):
+        _fields_ = [
+            ("dwLength", ctypes.c_uint32),
+            ("dwMemoryLoad", ctypes.c_uint32),
+            ("ullTotalPhys", ctypes.c_uint64),
+            ("ullAvailPhys", ctypes.c_uint64),
+            ("ullTotalPageFile", ctypes.c_uint64),
+            ("ullAvailPageFile", ctypes.c_uint64),
+            ("ullTotalVirtual", ctypes.c_uint64),
+            ("ullAvailVirtual", ctypes.c_uint64),
+            ("ullAvailExtendedVirtual", ctypes.c_uint64),
+        ]
+
+    status = MemoryStatusEx()
+    status.dwLength = ctypes.sizeof(MemoryStatusEx)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        return (0, 0)
+    mib = 1024 * 1024
+    return (int(status.ullTotalPhys // mib), int(status.ullAvailPhys // mib))
 
 
 ProgressCb = Optional[Callable[[str, float], None]]

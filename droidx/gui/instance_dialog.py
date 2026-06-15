@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Optional
 
+from droidx import util
 from droidx.core import fingerprints, sdk
 from droidx.core.instance import Instance, InstanceStore, new_id
 
@@ -29,6 +30,22 @@ def _api_label(api: int) -> str:
 
 def _host_cores() -> int:
     return os.cpu_count() or 4
+
+
+def _max_instance_cores() -> int:
+    # Leave the host at least 2 logical cores; giving QEMU every core can
+    # starve the Windows scheduler and freeze the desktop.
+    return max(1, _host_cores() - 2)
+
+
+def _ram_choices() -> tuple[int, ...]:
+    # Cap a single instance at half of physical RAM so the guest plus
+    # emulator overhead can never push the host into a paging stall.
+    total_mb, _ = util.host_mem_mb()
+    if total_mb <= 0:
+        return RAM_CHOICES_MB
+    allowed = tuple(c for c in RAM_CHOICES_MB if c <= total_mb // 2)
+    return allowed or RAM_CHOICES_MB[:1]
 
 
 class InstanceDialog(tk.Toplevel):
@@ -112,12 +129,14 @@ class InstanceDialog(tk.Toplevel):
 
         # RAM
         ttk.Label(body, text="RAM").grid(row=row, column=0, sticky="w", pady=4)
-        self._ram = tk.IntVar(value=existing.ram_mb if existing else 4096)
+        self._ram_choices = _ram_choices()
+        wanted_ram = existing.ram_mb if existing else 4096
+        self._ram = tk.IntVar(value=min(wanted_ram, self._ram_choices[-1]))
         ram_frame = ttk.Frame(body)
         ram_frame.grid(row=row, column=1, sticky="ew", pady=4)
         ram_frame.columnconfigure(0, weight=1)
         self._ram_scale = ttk.Scale(
-            ram_frame, from_=RAM_CHOICES_MB[0], to=RAM_CHOICES_MB[-1],
+            ram_frame, from_=self._ram_choices[0], to=self._ram_choices[-1],
             command=self._on_ram, orient="horizontal",
         )
         self._ram_scale.set(self._ram.get())
@@ -129,12 +148,12 @@ class InstanceDialog(tk.Toplevel):
 
         # CPU cores
         ttk.Label(body, text="CPU cores").grid(row=row, column=0, sticky="w", pady=4)
-        max_cores = _host_cores()
+        max_cores = _max_instance_cores()
         self._cores = tk.IntVar(value=min(existing.cpu_cores if existing else 4, max_cores))
         ttk.Spinbox(
             body, from_=1, to=max_cores, textvariable=self._cores, width=6,
         ).grid(row=row, column=1, sticky="w", pady=4)
-        ttk.Label(body, text=f"(host has {max_cores})").grid(
+        ttk.Label(body, text=f"(host has {_host_cores()}, max {max_cores})").grid(
             row=row, column=1, sticky="e", pady=4
         )
         row += 1
@@ -206,9 +225,9 @@ class InstanceDialog(tk.Toplevel):
         return f"{base} {n}"
 
     def _on_ram(self, _value: str) -> None:
-        # Snap the slider to the nearest defined RAM choice.
+        # Snap the slider to the nearest allowed RAM choice.
         raw = self._ram_scale.get()
-        nearest = min(RAM_CHOICES_MB, key=lambda c: abs(c - raw))
+        nearest = min(self._ram_choices, key=lambda c: abs(c - raw))
         self._ram.set(nearest)
         self._update_ram_label()
 
@@ -230,6 +249,13 @@ class InstanceDialog(tk.Toplevel):
         profile_id = self._profile_labels[self._profile.get()]
         profile = fingerprints.get(profile_id)
 
+        # The spinbox accepts typed text, so clamp to the host-aware limit.
+        try:
+            cores = int(self._cores.get())
+        except (tk.TclError, ValueError):
+            cores = 1
+        cores = max(1, min(cores, _max_instance_cores()))
+
         choice = self._resolution.get()
         if choice in RESOLUTION_PRESETS:
             width, height, density = RESOLUTION_PRESETS[choice]
@@ -241,7 +267,7 @@ class InstanceDialog(tk.Toplevel):
             inst.name = name
             inst.profile_id = profile_id
             inst.ram_mb = self._ram.get()
-            inst.cpu_cores = int(self._cores.get())
+            inst.cpu_cores = cores
             inst.width = width
             inst.height = height
             inst.density = density
@@ -255,7 +281,7 @@ class InstanceDialog(tk.Toplevel):
                 tag=tag,
                 profile_id=profile_id,
                 ram_mb=self._ram.get(),
-                cpu_cores=int(self._cores.get()),
+                cpu_cores=cores,
                 width=width,
                 height=height,
                 density=density,

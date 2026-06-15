@@ -12,6 +12,7 @@ from droidx import paths
 from droidx.core import avd, fingerprints, launcher, sdk
 from droidx.core.instance import Instance, InstanceStore
 from droidx.gui import setup_view
+from droidx.gui.branding import attach_brand, cyberpunk_x_photo
 from droidx.gui.clone_dialog import CloneDialog
 from droidx.gui.instance_dialog import InstanceDialog
 
@@ -29,9 +30,21 @@ class DroidXApp(tk.Tk):
         self._events: "queue.Queue[Callable[[], None]]" = queue.Queue()
         # instance id -> short status string shown in the list
         self._status: dict[str, str] = {}
+        # Latest adb view of running serials, refreshed by a background poll
+        # so the UI thread never blocks on subprocess calls.
+        self._running: set[str] = set()
+        self._poll_busy = False
+        self._closing = False
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         try:
             ttk.Style(self).theme_use("vista")
+        except tk.TclError:
+            pass
+
+        self._brand_icon = cyberpunk_x_photo(self, size=32)
+        try:
+            self.iconphoto(True, self._brand_icon)
         except tk.TclError:
             pass
 
@@ -77,7 +90,7 @@ class DroidXApp(tk.Tk):
         ttk.Button(toolbar, text="New instance", command=self._new_instance).pack(
             side="left"
         )
-        ttk.Button(toolbar, text="Refresh", command=self._refresh).pack(
+        ttk.Button(toolbar, text="Refresh", command=self._refresh_clicked).pack(
             side="left", padx=(8, 0)
         )
         ttk.Button(toolbar, text="Manage images", command=self._manage_images).pack(
@@ -113,11 +126,13 @@ class DroidXApp(tk.Tk):
             btn.pack(side="left", padx=(0, 8))
             self._buttons[key] = btn
 
+        attach_brand(actions).pack(side="right", padx=(8, 0))
+
         self._statusbar = ttk.Label(self, anchor="w", padding=(10, 4))
         self._statusbar.pack(fill="x", side="bottom")
 
         self._refresh()
-        self.after(POLL_MS, self._poll_running)
+        self._poll_running()
 
     # -- helpers ------------------------------------------------------------
 
@@ -132,7 +147,7 @@ class DroidXApp(tk.Tk):
         self._post(self._refresh)
 
     def _refresh(self) -> None:
-        running = launcher.running_serials()
+        running = self._running
         selected = self._tree.selection()
         for item in self._tree.get_children():
             self._tree.delete(item)
@@ -160,9 +175,34 @@ class DroidXApp(tk.Tk):
             text=f"{len(self._store.instances)} instance(s). Data: {paths.APP_DIR}"
         )
 
+    def _refresh_clicked(self) -> None:
+        self._refresh()
+        self._query_running()
+
+    def _query_running(self) -> None:
+        # Query adb on a worker thread; one shared result per tick keeps the
+        # UI responsive and avoids spawning adb several times per poll.
+        if self._poll_busy:
+            return
+        self._poll_busy = True
+
+        def work() -> None:
+            try:
+                running = launcher.running_serials()
+            except Exception:
+                running = set()
+            self._post(lambda: self._apply_running(running))
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _poll_running(self) -> None:
+        self._query_running()
+        self.after(POLL_MS, self._poll_running)
+
+    def _apply_running(self, running: set[str]) -> None:
+        self._poll_busy = False
+        self._running = running
         # Detect externally-closed emulators and clear transient statuses.
-        running = launcher.running_serials()
         for inst in self._store.instances:
             if inst.serial not in running and self._status.get(inst.id) in (
                 "Running",
@@ -170,7 +210,6 @@ class DroidXApp(tk.Tk):
             ):
                 self._status.pop(inst.id, None)
         self._refresh()
-        self.after(POLL_MS, self._poll_running)
 
     # -- actions ------------------------------------------------------------
 
@@ -205,7 +244,7 @@ class DroidXApp(tk.Tk):
         inst = self._selected()
         if inst is None:
             return
-        if launcher.is_running(inst):
+        if inst.serial in self._running:
             return
         if not avd.exists(inst):
             messagebox.showerror(
@@ -246,7 +285,7 @@ class DroidXApp(tk.Tk):
         inst = self._selected()
         if inst is None:
             return
-        if launcher.is_running(inst):
+        if inst.serial in self._running:
             messagebox.showinfo(
                 "DroidX", "Stop the instance before cloning it.", parent=self
             )
@@ -273,7 +312,7 @@ class DroidXApp(tk.Tk):
         inst = self._selected()
         if inst is None:
             return
-        if launcher.is_running(inst):
+        if inst.serial in self._running:
             messagebox.showinfo(
                 "DroidX", "Stop the instance before changing its settings.", parent=self
             )
@@ -294,7 +333,7 @@ class DroidXApp(tk.Tk):
         inst = self._selected()
         if inst is None:
             return
-        if launcher.is_running(inst):
+        if inst.serial in self._running:
             messagebox.showinfo(
                 "DroidX", "Stop the instance before deleting it.", parent=self
             )
@@ -315,6 +354,40 @@ class DroidXApp(tk.Tk):
 
     def _manage_images(self) -> None:
         ImagesDialog(self)
+
+    # -- shutdown -------------------------------------------------------------
+
+    def _on_close(self) -> None:
+        if self._closing:
+            return
+        running = [i for i in self._store.instances if i.serial in self._running]
+        if not running:
+            self.destroy()
+            return
+        answer = messagebox.askyesnocancel(
+            "DroidX",
+            f"{len(running)} instance(s) are still running.\n\n"
+            "Stop them before exiting? Choosing No leaves them running in the\n"
+            "background, where they keep using RAM and CPU.",
+            parent=self,
+        )
+        if answer is None:
+            return
+        if not answer:
+            self.destroy()
+            return
+        self._closing = True
+        self._statusbar.configure(text="Stopping running instances...")
+
+        def work() -> None:
+            for inst in running:
+                try:
+                    launcher.stop(inst)
+                except Exception:
+                    pass
+            self._post(self.destroy)
+
+        threading.Thread(target=work, daemon=True).start()
 
 
 class ImagesDialog(tk.Toplevel):
